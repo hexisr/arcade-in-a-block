@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>方块街机 · Arcade in a Block</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --line:#242c37; --fg:#e6edf3;
+    --dim:#8b98a5; --acc:#4ade80; --acc2:#60a5fa; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:radial-gradient(1200px 600px at 50% -10%,#1b2430,var(--bg));
+    color:var(--fg);
+    font:15px/1.5 "Segoe UI",system-ui,-apple-system,"Microsoft YaHei",sans-serif;
+    display:flex;flex-direction:column;align-items:center;padding:18px;gap:14px;
+    -webkit-user-select:none;user-select:none;
+  }
+  h1{font-size:19px;margin:0;letter-spacing:.5px}
+  h1 small{color:var(--dim);font-weight:400;font-size:12px;margin-left:8px}
+  .tabs{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+  .tabs button{
+    background:var(--panel);color:var(--dim);border:1px solid var(--line);
+    padding:7px 15px;border-radius:999px;cursor:pointer;font-size:14px;transition:.15s;
+  }
+  .tabs button:hover{color:var(--fg);border-color:#3a4553}
+  .tabs button.on{background:var(--acc);color:#08130c;border-color:var(--acc);font-weight:600}
+  .stage{display:flex;gap:20px;align-items:flex-start;flex-wrap:wrap;justify-content:center}
+  canvas{background:#080a0d;border:1px solid var(--line);border-radius:10px;display:block;touch-action:none}
+  .side{display:flex;flex-direction:column;gap:12px;min-width:170px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 13px}
+  .card h3{margin:0 0 7px;font-size:11px;letter-spacing:1.4px;color:var(--dim);text-transform:uppercase;font-weight:600}
+  .kv{display:flex;justify-content:space-between;font-variant-numeric:tabular-nums;padding:2px 0}
+  .kv b{font-weight:600;color:var(--acc)}
+  .keys{color:var(--dim);font-size:12.5px}
+  .keys kbd{
+    background:#20272f;border:1px solid #333d49;border-bottom-width:2px;border-radius:4px;
+    padding:1px 5px;font:12px/1.4 ui-monospace,Consolas,monospace;color:var(--fg);margin:0 1px;
+  }
+  .row{display:flex;gap:8px}
+  .row button{
+    flex:1;background:#1e2731;color:var(--fg);border:1px solid var(--line);
+    padding:8px;border-radius:8px;cursor:pointer;font-size:13.5px;
+  }
+  .row button:hover{border-color:#495566}
+  .msg{min-height:20px;color:var(--warn);font-size:13.5px;text-align:center}
+  .foot{color:#6b7683;font-size:12px;text-align:center;max-width:660px}
+  .hidden{display:none!important}
+</style>
+</head>
+<body>
+
+<h1>方块街机 <small>Arcade in a Block — MC 模组原型</small></h1>
+
+<div class="tabs" id="tabs"></div>
+
+<div class="stage">
+  <canvas id="cv" width="300" height="600"></canvas>
+  <div class="side">
+    <div class="card">
+      <h3>状态</h3>
+      <div class="kv"><span>模式</span><b id="statMode">—</b></div>
+      <div class="kv"><span id="statLabel">分数</span><b id="statScore">0</b></div>
+      <div class="kv"><span>最好</span><b id="statBest">0</b></div>
+    </div>
+    <div class="card">
+      <h3>操作</h3>
+      <div class="keys" id="keys"></div>
+    </div>
+    <div class="row">
+      <button id="btnRestart">重新开始</button>
+      <button id="btnPause">暂停</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+</div>
+
+<div class="foot">
+  单文件、零依赖。既是可直接玩的小游戏，也是之后移植成 Fabric 模组的玩法与渲染原型：
+  每个游戏的 <code>state / step / draw / key</code> 都彼此独立，可直接对应模组里的 tick 与 Screen 渲染。
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const msgEl = document.getElementById('msg');
+
+// ---------- 小工具 ----------
+const clamp = (v,a,b)=>Math.max(a,Math.min(b,v));
+function rr(x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
+  ctx.beginPath();
+  ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+function grid(w,h,cols,rows,color){
+  ctx.fillStyle = color;
+  for(let i=0;i<=cols;i++) ctx.fillRect(Math.round(i*w/cols), 0, 1, h);
+  for(let j=0;j<=rows;j++) ctx.fillRect(0, Math.round(j*h/rows), w, 1);
+}
+function setMsg(s){ msgEl.textContent = s || ''; }
+function fmt(n){ return n.toLocaleString('en-US'); }
+
+// ---------- 游戏外壳 ----------
+const shell = {
+  games: [], cur: 0, paused: false,
+  ui: {
+    statMode:  document.getElementById('statMode'),
+    statLabel: document.getElementById('statLabel'),
+    statScore: document.getElementById('statScore'),
+    statBest:  document.getElementById('statBest'),
+    keys:      document.getElementById('keys'),
+  },
+  bestKey(name){ return 'arcade.best.' + name; },
+  best(name){
+    const v = parseInt(localStorage.getItem(this.bestKey(name)) || '0', 10);
+    return Number.isFinite(v) ? v : 0;
+  },
+  submit(name, score){
+    if (score > this.best(name)) {
+      localStorage.setItem(this.bestKey(name), String(score));
+      return true;
+    }
+    return false;
+  },
+  get g(){ return this.games[this.cur]; },
+  sync(){
+    const g = this.g;
+    this.ui.statMode.textContent  = g.name;
+    this.ui.statLabel.textContent = g.scoreLabel || '分数';
+    this.ui.statScore.textContent = fmt(g.score || 0);
+    this.ui.statBest.textContent  = fmt(this.best(g.name));
+    this.ui.keys.innerHTML        = g.keys || '';
+    cv.width  = g.w;
+    cv.height = g.h;
+  },
+  select(i){
+    if (this.g && this.g.stop) this.g.stop();
+    this.cur = i; this.paused = false;
+    setMsg('');
+    const g = this.g;
+    g.init(g);
+    this.sync();
+    g.draw(g);
+  },
+  restart(){ setMsg(''); this.paused = false; this.g.init(this.g); this.sync(); this.g.draw(this.g); },
+  togglePause(){
+    if (this.g.over) return;
+    this.paused = !this.paused;
+    setMsg(this.paused ? '已暂停' : '');
+    if (!this.paused) this.g.draw(this.g);
+  },
+};
+
+// 每个游戏是一个对象：{name, scoreLabel, keys, w, h, init, step, draw, key, click}
+// step(game, dt) 只在未暂停且未结束时被调用
+
+// ================= 俄罗斯方块 =================
+const TETRIS = (() => {
+  const COLS = 10, ROWS = 20, S = 30;
+  const W = COLS*S, H = ROWS*S;
+  const P = [
+    {c:'#22d3ee', m:[[1,1,1,1]]},              // I
+    {c:'#facc15', m:[[1,1],[1,1]]},            // O
+    {c:'#a78bfa', m:[[0,1,0],[1,1,1]]},        // T
+    {c:'#4ade80', m:[[0,1,1],[1,1,0]]},        // S
+    {c:'#f87171', m:[[1,1,0],[0,1,1]]},        // Z
+    {c:'#60a5fa', m:[[1,0,0],[1,1,1]]},        // J
+    {c:'#fb923c', m:[[0,0,1],[1,1,1]]},        // L
+  ];
+  const rot = (m, k) => {
+    let r = m;
+    for (let i=0;i<((k%4)+4)%4;i++){
+      r = r[0].map((_,x)=> r.map(row=>row[x]).reverse());
+    }
+    return r;
+  };
+  const g = {
+    name:'俄罗斯方块', scoreLabel:'分数', w:W, h:H,
+    keys:'<kbd>←</kbd><kbd>→</kbd> 移动 · <kbd>↑</kbd> 旋转 · <kbd>↓</kbd> 软降 · <kbd>空格</kbd> 硬降 · <kbd>P</kbd> 暂停',
+    board:[], cur:null, next:null, bag:[], drop:0, speed:0.8, score:0, lines:0, over:false,
+    init(me){
+      me.board = Array.from({length:ROWS},()=>Array(COLS).fill(null));
+      me.bag = []; me.score = 0; me.lines = 0; me.over = false;
+      me.drop = 0; me.speed = 0.8;
+      me.next = me.pick(me);
+      me.spawn(me);
+    },
+    pick(me){
+      if (!me.bag.length) {
+        me.bag = P.map(p=>p).sort(()=>Math.random()-0.5);
+      }
+      const p = me.bag.pop();
+      return {c:p.c, m:p.m.map(r=>r.slice()), k:0, x:0, y:0};
+    },
+    spawn(me){
+      const piece = me.next || me.pick(me);
+      me.next = me.pick(me);
+      piece.x = Math.floor((COLS - piece.m[0].length)/2);
+      piece.y = 0; piece.k = 0; piece.m = P[P.findIndex(p=>p.c===piece.c)].m.map(r=>r.slice());
+      me.cur = piece;
+      if (me.collide(me, piece, 0, 0)) { me.over = true; setMsg('游戏结束 —— 按「重新开始」'); }
+    },
+    collide(me, pc, dx, dy){
+      const m = rot(pc.m, pc.k);
+      for (let y=0;y<m.length;y++) for (let x=0;x<m[y].length;x++){
+        if (!m[y][x]) continue;
+        const nx = pc.x + x + dx, ny = pc.y + y + dy;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+        if (ny >= 0 && me.board[ny][nx]) return true;
+      }
+      return false;
+    },
+    lock(me){
+      const m = rot(me.cur.m, me.cur.k);
+      m.forEach((row,y)=>row.forEach((v,x)=>{
+        if (!v) return;
+        const ny = me.cur.y + y, nx = me.cur.x + x;
+        if (ny >= 0 && ny < ROWS) me.board[ny][nx] = me.cur.c;
+      }));
+      const full = [];
+      me.board.forEach((row,y)=> row.every(v=>v) && full.push(y));
+      if (full.length){
+        full.forEach(y=>{ me.board.splice(y,1); me.board.unshift(Array(COLS).fill(null)); });
+        const tab = [0,100,300,500,800];
+        me.score += tab[clamp(full.length,0,4)] * (1 + Math.floor(me.lines/10));
+        me.lines += full.length;
+        me.speed = Math.max(0.09, 0.8 - me.lines*0.022);
+      }
+      me.spawn(me);
+    },
+    ghostY(me){
+      let d = 0;
+      while (!me.collide(me, me.cur, 0, d+1)) d++;
+      return me.cur.y + d;
+    },
+    hardDrop(me){
+      me.cur.y = me.ghostY(me);
+      me.score += 2;
+      me.lock(me);
+    },
+    step(me, dt){
+      if (me.over || !me.cur) return;
+      me.drop += dt * me.speed * 3.2;
+      while (me.drop >= 1){
+        me.drop -= 1;
+        if (me.collide(me, me.cur, 0, 1)) { me.lock(me); if (me.over) return; }
+        else me.cur.y++;
+      }
+    },
+    draw(me){
+      ctx.fillStyle = '#080a0d'; ctx.fillRect(0,0,W,H);
+      grid(W,H,COLS,ROWS,'rgba(255,255,255,.045)');
+      const cell = (x,y,c,a) => {
+        if (y < 0) return;
+        ctx.globalAlpha = a ?? 1;
+        ctx.fillStyle = c; rr(x*S+1, y*S+1, S-2, S-2, 5); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.22)'; rr(x*S+1, y*S+1, S-2, (S-2)*0.34, 5); ctx.fill();
+        ctx.globalAlpha = 1;
+      };
+      me.board.forEach((row,y)=>row.forEach((c,x)=> c && cell(x,y,c)));
+      if (me.cur){
+        const m = rot(me.cur.m, me.cur.k);
+        const gy = me.ghostY(me);
+        m.forEach((row,y)=>row.forEach((v,x)=> v && cell(me.cur.x+x, gy+y, me.cur.c, .18)));
+        m.forEach((row,y)=>row.forEach((v,x)=> v && cell(me.cur.x+x, me.cur.y+y, me.cur.c)));
+      }
+      // 下一个
+      const n = me.next;
+      if (n){
+        const boxW = 96, bx = W-boxW-14, by = 14;
+        ctx.fillStyle = 'rgba(10,13,17,.9)'; rr(bx,by,boxW,boxW,8); ctx.fill();
+        ctx.strokeStyle = '#242c37'; ctx.stroke();
+        ctx.fillStyle = '#8b98a5'; ctx.font = '11px ui-monospace,Consolas,monospace';
+        ctx.fillText('NEXT', bx+10, by+18);
+        const m = n.m, cs = 17;
+        const ox = bx + (boxW - m[0].length*cs)/2, oy = by + 34;
+        m.forEach((row,y)=>row.forEach((v,x)=>{
+          if (!v) return;
+          ctx.fillStyle = n.c; rr(ox+x*cs+1, oy+y*cs+1, cs-2, cs-2, 3); ctx.fill();
+        }));
+      }
+      ctx.fillStyle = '#8b98a5'; ctx.font = '13px "Segoe UI",system-ui,sans-serif';
+      ctx.fillText('消行 ' + me.lines, 12, 20);
+      if (me.over){
+        ctx.fillStyle = 'rgba(8,10,13,.78)'; ctx.fillRect(0,0,W,H);
+        ctx.fillStyle = '#f87171'; ctx.font = 'bold 30px "Segoe UI",system-ui,sans-serif';
+        ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W/2, H/2-8);
+        ctx.fillStyle = '#e6edf3'; ctx.font = '16px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText('分数 ' + fmt(me.score), W/2, H/2+24);
+        ctx.textAlign = 'left';
+      }
+    },
+    key(me, k){
+      if (me.over) return;
+      const r = () => { const old = me.cur.k; me.cur.k = (me.cur.k+1)%4;
+        if (me.collide(me, me.cur, 0, 0)) me.cur.k = old; };
+      switch(k){
+        case 'ArrowLeft':  if (!me.collide(me, me.cur,-1,0)) me.cur.x--; break;
+        case 'ArrowRight': if (!me.collide(me, me.cur, 1,0)) me.cur.x++; break;
+        case 'ArrowDown':  if (!me.collide(me, me.cur, 0,1)) { me.cur.y++; me.score++; } break;
+        case 'ArrowUp': case 'x': case 'X': r(); break;
+        case 'z': case 'Z':
+          { const old = me.cur.k; me.cur.k = (me.cur.k+3)%4;
+            if (me.collide(me, me.cur,0,0)) me.cur.k = old; } break;
+        case ' ': me.hardDrop(me); break;
+      }
+    },
+  };
+  return g;
+})();
+
+// ================= 贪吃蛇 =================
+const SNAKE = (() => {
+  const COLS = 20, ROWS = 20, S = 30, W = COLS*S, H = ROWS*S;
+  return {
+    name:'贪吃蛇', scoreLabel:'分数', w:W, h:H,
+    keys:'<kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 转向 · <kbd>空格</kbd> 暂停',
+    init(me){
+      me.body = [{x:9,y:10},{x:8,y:10},{x:7,y:10}];
+      me.dir = {x:1,y:0}; me.queue = [];
+      me.food = me.place(me); me.t = 0; me.tick = 0.13;
+      me.score = 0; me.over = false; me.grow = 0;
+    },
+    place(me){
+      const free = [];
+      for (let y=0;y<ROWS;y++) for (let x=0;x<COLS;x++)
+        if (!me.body.some(b=>b.x===x&&b.y===y)) free.push({x,y});
+      return free[Math.floor(Math.random()*free.length)] || {x:0,y:0};
+    },
+    step(me, dt){
+      if (me.over) return;
+      me.t += dt;
+      while (me.t >= me.tick){
+        me.t -= me.tick;
+        me.advance(me);
+        if (me.over) return;
+      }
+    },
+    advance(me){
+      while (me.queue.length){
+        const d = me.queue.shift();
+        if (d.x === -me.dir.x && d.y === -me.dir.y) continue;
+        me.dir = d; break;
+      }
+      const head = {x: me.body[0].x + me.dir.x, y: me.body[0].y + me.dir.y};
+      if (head.x<0||head.x>=COLS||head.y<0||head.y>=ROWS ||
+          me.body.some((b,i)=> i < me.body.length-1 && b.x===head.x&&b.y===head.y)){
+        me.over = true; setMsg('撞了 —— 按「重新开始」'); return;
+      }
+      me.body.unshift(head);
+      if (head.x===me.food.x && head.y===me.food.y){
+        me.score += 10; me.grow += 1;
+        me.food = me.place(me);
+        me.tick = Math.max(0.055, 0.13 - me.score*0.0004);
+      } else me.body.pop();
+    },
+    draw(me){
+      ctx.fillStyle = '#080a0d'; ctx.fillRect(0,0,W,H);
+      grid(W,H,COLS,ROWS,'rgba(255,255,255,.04)');
+      if (me.food){
+        ctx.fillStyle = '#f87171';
+        ctx.beginPath();
+        ctx.arc(me.food.x*S+S/2, me.food.y*S+S/2, S*0.32, 0, Math.PI*2);
+        ctx.fill();
+      }
+      me.body.forEach((b,i)=>{
+        const t = i / Math.max(1,me.body.length-1);
+        ctx.fillStyle = i===0 ? '#4ade80' : `rgba(74,222,128,${0.9 - t*0.55})`;
+        rr(b.x*S+2, b.y*S+2, S-4, S-4, i===0?9:5); ctx.fill();
+      });
+      if (me.over){
+        ctx.fillStyle = 'rgba(8,10,13,.78)'; ctx.fillRect(0,0,W,H);
+        ctx.fillStyle = '#f87171'; ctx.font = 'bold 30px "Segoe UI",system-ui,sans-serif';
+        ctx.textAlign = 'center'; ctx.fillText('GAME OVER', W/2, H/2-8);
+        ctx.fillStyle = '#e6edf3'; ctx.font = '16px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText('长度 ' + me.body.length, W/2, H/2+24);
+        ctx.textAlign = 'left';
+      }
+    },
+    key(me, k){
+      const map = {ArrowUp:{x:0,y:-1}, ArrowDown:{x:0,y:1}, ArrowLeft:{x:-1,y:0}, ArrowRight:{x:1,y:0}};
+      if (map[k] && me.queue.length < 3) me.queue.push(map[k]);
+    },
+  };
+})();
+
+// ================= 2048 =================
+const G2048 = (() => {
+  const N = 4, S = 92, GAP = 10, PAD = 10;
+  const W = N*S + (N+1)*GAP, H = W;
+  const COL = {2:'#3b4252',4:'#4c566a',8:'#f59e0b',16:'#fb923c',32:'#f97316',64:'#ef4444',
+               128:'#eab308',256:'#facc15',512:'#a3e635',1024:'#4ade80',2048:'#22d3ee'};
+  const px = i => GAP + i*(S+GAP);
+  return {
+    name:'2048', scoreLabel:'分数', w:W, h:H,
+    keys:'<kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 合并 · 支持鼠标 / 触摸滑动',
+    init(me){
+      me.g = Array.from({length:N},()=>Array(N).fill(0));
+      me.score = 0; me.over = false; me.won = false; me.anim = 0;
+      me.add(me); me.add(me);
+    },
+    add(me){
+      const free = [];
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++) if (!me.g[y][x]) free.push([x,y]);
+      if (!free.length) return;
+      const [x,y] = free[Math.floor(Math.random()*free.length)];
+      me.g[y][x] = Math.random() < 0.9 ? 2 : 4;
+    },
+    line(me, arr){
+      const v = arr.filter(n=>n);
+      const out = []; let gained = 0;
+      for (let i=0;i<v.length;i++){
+        if (v[i] === v[i+1]) { out.push(v[i]*2); gained += v[i]*2; i++; }
+        else out.push(v[i]);
+      }
+      while (out.length < N) out.push(0);
+      return {out, gained};
+    },
+    move(me, dir){ // 0 左 1 右 2 上 3 下
+      const before = JSON.stringify(me.g);
+      let gained = 0;
+      const get = (l,i)=> dir===0 ? me.g[l][i] : dir===1 ? me.g[l][N-1-i]
+                        : dir===2 ? me.g[i][l] : me.g[N-1-i][l];
+      const put = (l,i,v)=>{ if(dir===0) me.g[l][i]=v; else if(dir===1) me.g[l][N-1-i]=v;
+                             else if(dir===2) me.g[i][l]=v; else me.g[N-1-i][l]=v; };
+      for (let l=0;l<N;l++){
+        const arr = []; for (let i=0;i<N;i++) arr.push(get(l,i));
+        const {out, gained:gg} = me.line(me, arr);
+        gained += gg;
+        for (let i=0;i<N;i++) put(l,i,out[i]);
+      }
+      if (JSON.stringify(me.g) !== before){
+        me.score += gained;
+        me.add(me);
+        if (me.g.flat().some(v=>v>=2048)) me.won = true;
+        me.anim = 1;
+      }
+      if (!me.canMove(me)) { me.over = true; setMsg('无路可走 —— 按「重新开始」'); }
+    },
+    canMove(me){
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++){
+        if (!me.g[y][x]) return true;
+        if (x<N-1 && me.g[y][x]===me.g[y][x+1]) return true;
+        if (y<N-1 && me.g[y][x]===me.g[y+1][x]) return true;
+      }
+      return false;
+    },
+    step(me, dt){ if (me.anim > 0) me.anim = Math.max(0, me.anim - dt*4); },
+    draw(me){
+      ctx.fillStyle = '#0d1117'; ctx.fillRect(0,0,W,H);
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++){
+        ctx.fillStyle = '#161b22';
+        rr(px(x),px(y),S,S,8); ctx.fill();
+        const v = me.g[y][x];
+        if (!v) continue;
+        const s = 1 + (me.anim>0 ? 0.05*me.anim : 0);
+        const cw = S*s, off = (cw-S)/2;
+        ctx.fillStyle = COL[v] || '#22d3ee';
+        rr(px(x)-off, px(y)-off, cw, cw, 8); ctx.fill();
+        ctx.fillStyle = v <= 4 ? '#e6edf3' : '#0b0f14';
+        ctx.font = `bold ${v>=1024?30:v>=128?36:42}px "Segoe UI",system-ui,sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(v), px(x)+S/2, px(y)+S/2+1);
+      }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      if (me.over || me.won){
+        ctx.fillStyle = 'rgba(8,10,13,.8)'; ctx.fillRect(0,0,W,H);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = me.won ? '#4ade80' : '#f87171';
+        ctx.font = 'bold 30px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText(me.won ? '达到 2048!' : 'GAME OVER', W/2, H/2-8);
+        ctx.fillStyle = '#e6edf3'; ctx.font = '16px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText('分数 ' + fmt(me.score), W/2, H/2+24);
+        ctx.textAlign = 'left';
+      }
+    },
+    key(me, k){
+      if (me.over) return;
+      if (k==='ArrowLeft') me.move(me,0);
+      else if (k==='ArrowRight') me.move(me,1);
+      else if (k==='ArrowUp') me.move(me,2);
+      else if (k==='ArrowDown') me.move(me,3);
+    },
+    swipe(me, dx, dy){
+      if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return;
+      if (Math.abs(dx) > Math.abs(dy)) me.move(me, dx > 0 ? 1 : 0);
+      else me.move(me, dy > 0 ? 3 : 2);
+    },
+  };
+})();
+
+// ================= 扫雷 =================
+const MINES = (() => {
+  const N = 12, S = 40, W = N*S, H = N*S, COUNT = 22;
+  const NUM = ['','#60a5fa','#4ade80','#f87171','#c084fc','#fb923c','#22d3ee','#e6edf3','#8b98a5'];
+  return {
+    name:'扫雷', scoreLabel:'已揭开', w:W, h:H,
+    keys:'<kbd>左键</kbd> 揭开 · <kbd>右键</kbd> 插旗 · <kbd>双击/中键</kbd> 快速展开',
+    init(me){
+      me.m = Array.from({length:N},()=>Array(N).fill(0));
+      me.open = Array.from({length:N},()=>Array(N).fill(false));
+      me.flag = Array.from({length:N},()=>Array(N).fill(false));
+      me.score = 0; me.over = false; me.win = false; me.first = true;
+    },
+    lay(me, sx, sy){
+      let placed = 0;
+      while (placed < COUNT){
+        const x = Math.floor(Math.random()*N), y = Math.floor(Math.random()*N);
+        if (me.m[y][x] === -1) continue;
+        if (Math.abs(x-sx) <= 1 && Math.abs(y-sy) <= 1) continue;
+        me.m[y][x] = -1; placed++;
+      }
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++){
+        if (me.m[y][x] === -1) continue;
+        let c = 0;
+        for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){
+          const nx = x+dx, ny = y+dy;
+          if (nx>=0&&nx<N&&ny>=0&&ny<N&&me.m[ny][nx]===-1) c++;
+        }
+        me.m[y][x] = c;
+      }
+      me.first = false;
+    },
+    reveal(me, x, y){
+      if (x<0||x>=N||y<0||y>=N || me.open[y][x] || me.flag[y][x]) return;
+      me.open[y][x] = true; me.score++;
+      if (me.m[y][x] === -1){ me.over = true; setMsg('踩雷 —— 按「重新开始」'); return; }
+      if (me.m[y][x] === 0){
+        for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) me.reveal(me, x+dx, y+dy);
+      }
+    },
+    check(me){
+      let hidden = 0;
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++)
+        if (!me.open[y][x] && me.m[y][x] !== -1) hidden++;
+      if (hidden === 0 && !me.over){ me.win = true; setMsg('全部扫清！'); }
+    },
+    draw(me){
+      ctx.fillStyle = '#080a0d'; ctx.fillRect(0,0,W,H);
+      for (let y=0;y<N;y++) for (let x=0;x<N;x++){
+        const X = x*S, Y = y*S;
+        if (me.open[y][x]){
+          ctx.fillStyle = me.m[y][x]===-1 ? '#7f1d1d' : '#12171d';
+          ctx.fillRect(X,Y,S,S);
+          ctx.strokeStyle = '#1c232b'; ctx.strokeRect(X+.5,Y+.5,S-1,S-1);
+          if (me.m[y][x] > 0){
+            ctx.fillStyle = NUM[me.m[y][x]] || '#e6edf3';
+            ctx.font = 'bold 21px "Segoe UI",system-ui,sans-serif';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText(String(me.m[y][x]), X+S/2, Y+S/2+1);
+          } else if (me.m[y][x] === -1){
+            ctx.fillStyle = '#fca5a5';
+            ctx.beginPath(); ctx.arc(X+S/2, Y+S/2, S*0.26, 0, Math.PI*2); ctx.fill();
+          }
+        } else {
+          ctx.fillStyle = '#20272f';
+          rr(X+2, Y+2, S-4, S-4, 5); ctx.fill();
+          ctx.fillStyle = 'rgba(255,255,255,.07)';
+          rr(X+2, Y+2, S-4, (S-4)*0.4, 5); ctx.fill();
+          if (me.flag[y][x]){
+            ctx.fillStyle = '#f87171';
+            ctx.beginPath();
+            ctx.moveTo(X+S*0.34, Y+S*0.26);
+            ctx.lineTo(X+S*0.7,  Y+S*0.42);
+            ctx.lineTo(X+S*0.34, Y+S*0.58);
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = '#cbd5e1';
+            ctx.fillRect(X+S*0.30, Y+S*0.26, 2.5, S*0.5);
+            ctx.fillRect(X+S*0.24, Y+S*0.72, S*0.34, 3);
+          }
+        }
+      }
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#8b98a5'; ctx.font = '12px ui-monospace,Consolas,monospace';
+      ctx.fillText('雷 ' + COUNT, 8, 15);
+      if (me.over){
+        ctx.fillStyle = 'rgba(8,10,13,.72)'; ctx.fillRect(0,0,W,H);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#f87171'; ctx.font = 'bold 30px "Segoe UI",system-ui,sans-serif';
+        ctx.fillText('BOOM', W/2, H/2);
+        ctx.textAlign = 'left';
+      }
+    },
+    key(){},
+    click(me, x, y, button){
+      if (me.over || me.win) return;
+      const cx = Math.floor(x/S), cy = Math.floor(y/S);
+      if (cx<0||cx>=N||cy<0||cy>=N) return;
+      if (me.first) me.lay(me, cx, cy);
+      if (button === 2){
+        if (!me.open[cy][cx]) me.flag[cy][cx] = !me.flag[cy][cx];
+        return;
+      }
+      if (button === 1 && me.open[cy][cx] && me.m[cy][cx] > 0){
+        let f = 0;
+        for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){
+          const nx=cx+dx, ny=cy+dy;
+          if (nx>=0&&nx<N&&ny>=0&&ny<N&&me.flag[ny][nx]) f++;
+        }
+        if (f === me.m[cy][cx])
+          for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) me.reveal(me, cx+dx, cy+dy);
+      } else me.reveal(me, cx, cy);
+      me.check(me);
+    },
+  };
+})();
+
+// ---------- 注册 ----------
+shell.games = [TETRIS, SNAKE, G2048, MINES];
+
+const tabs = document.getElementById('tabs');
+shell.games.forEach((g,i)=>{
+  const b = document.createElement('button');
+  b.textContent = g.name;
+  b.onclick = () => { shell.select(i); syncTabs(); };
+  tabs.appendChild(b);
+});
+function syncTabs(){
+  [...tabs.children].forEach((b,i)=> b.classList.toggle('on', i === shell.cur));
+}
+
+// ---------- 输入 ----------
+const BLOCK = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '];
+addEventListener('keydown', e => {
+  if (BLOCK.includes(e.key)) e.preventDefault();
+  if (e.repeat && shell.g !== TETRIS) return;
+  if (e.key === 'p' || e.key === 'P'){ shell.togglePause(); return; }
+  if (shell.paused) return;
+  const g = shell.g;
+  if (e.repeat && g !== TETRIS) return;
+  g.key && g.key(g, e.key);
+  shell.sync(); g.draw(g);
+});
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('mousedown', e => {
+  if (shell.paused) return;
+  const g = shell.g;
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (cv.width / r.width);
+  const y = (e.clientY - r.top)  * (cv.height / r.height);
+  g.click && g.click(g, x, y, e.button);
+  shell.sync(); g.draw(g);
+});
+let swipe = null;
+cv.addEventListener('pointerdown', e => { swipe = {x:e.clientX, y:e.clientY}; });
+cv.addEventListener('pointerup', e => {
+  if (!swipe || shell.paused) return;
+  const g = shell.g;
+  if (g.swipe) g.swipe(g, e.clientX - swipe.x, e.clientY - swipe.y);
+  swipe = null;
+  shell.sync(); g.draw(g);
+});
+
+document.getElementById('btnRestart').onclick = () => shell.restart();
+document.getElementById('btnPause').onclick   = () => shell.togglePause();
+
+// ---------- 主循环 ----------
+shell.select(0);
+syncTabs();
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  const g = shell.g;
+  if (!shell.paused && !g.over && !g.win){
+    g.step && g.step(g, dt);
+    shell.sync();
+    g.draw(g);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
